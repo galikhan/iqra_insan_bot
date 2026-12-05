@@ -11,7 +11,8 @@ CREATE TABLE IF NOT EXISTS users (
     chat_id     INTEGER NOT NULL,
     username    TEXT,
     full_name   TEXT,
-    created_at  TEXT NOT NULL
+    created_at  TEXT NOT NULL,
+    ext_member  TEXT                          -- member name in the external Нормативы app
 );
 CREATE TABLE IF NOT EXISTS codes (
     code        TEXT PRIMARY KEY,             -- lowercase letters
@@ -41,6 +42,9 @@ class DB:
         self.path = path
         with self.conn() as c:
             c.executescript(SCHEMA)
+            cols = {r[1] for r in c.execute("PRAGMA table_info(users)")}
+            if "ext_member" not in cols:  # migrate DBs created before the column existed
+                c.execute("ALTER TABLE users ADD COLUMN ext_member TEXT")
             c.execute(
                 "INSERT OR IGNORE INTO settings(key, value) VALUES ('notify_times', ?)",
                 (DEFAULT_NOTIFY_TIMES,),
@@ -64,7 +68,7 @@ class DB:
                 """INSERT INTO users(id, chat_id, username, full_name, created_at)
                    VALUES (?, ?, ?, ?, ?)
                    ON CONFLICT(id) DO UPDATE SET chat_id=excluded.chat_id,
-                       username=excluded.username, full_name=excluded.full_name""",
+                       username=excluded.username""",
                 (user_id, chat_id, username, full_name, datetime.now().isoformat()),
             )
         return is_new
@@ -72,6 +76,43 @@ class DB:
     def all_users(self) -> List[Tuple[int, int, str]]:
         with self.conn() as c:
             return c.execute("SELECT id, chat_id, full_name FROM users").fetchall()
+
+    def list_users_full(self) -> List[dict]:
+        with self.conn() as c:
+            c.row_factory = sqlite3.Row
+            rows = c.execute(
+                "SELECT id, chat_id, username, full_name, created_at, ext_member "
+                "FROM users ORDER BY full_name COLLATE NOCASE"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_user(self, user_id: int) -> Optional[dict]:
+        with self.conn() as c:
+            c.row_factory = sqlite3.Row
+            row = c.execute(
+                "SELECT id, chat_id, username, full_name, created_at, ext_member FROM users WHERE id=?",
+                (user_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def update_user(self, user_id: int, full_name: str, ext_member: Optional[str]):
+        with self.conn() as c:
+            if ext_member:  # one bot user per external member
+                c.execute("UPDATE users SET ext_member=NULL WHERE ext_member=? AND id<>?", (ext_member, user_id))
+            c.execute(
+                "UPDATE users SET full_name=?, ext_member=? WHERE id=?",
+                (full_name, ext_member or None, user_id),
+            )
+
+    def delete_user(self, user_id: int):
+        """Remove the user and all their entries."""
+        with self.conn() as c:
+            c.execute("DELETE FROM entries WHERE user_id=?", (user_id,))
+            c.execute("DELETE FROM users WHERE id=?", (user_id,))
+
+    def entry_count(self, user_id: int) -> int:
+        with self.conn() as c:
+            return c.execute("SELECT COUNT(*) FROM entries WHERE user_id=?", (user_id,)).fetchone()[0]
 
     # --- codes ---
     def list_codes(self) -> List[Tuple[str, str]]:
