@@ -17,6 +17,7 @@ from jinja2 import DictLoader
 
 import normatives as nm
 from db import DB
+from reports import DEFAULT_GROUP_REPORT_TIME, build_report, parse_time
 
 load_dotenv()
 
@@ -83,11 +84,15 @@ TEMPLATES = {
  .flash{padding:10px 14px;border-radius:8px;margin-bottom:14px} .flash.err{background:var(--badbg);color:var(--bad)} .flash.msg{background:var(--okbg);color:var(--ok)}
  .stats{display:flex;gap:12px;margin-bottom:16px;flex-wrap:wrap} .stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;min-width:150px}
  .stat b{display:block;font-size:22px}
+ .tg{white-space:pre-wrap;padding:18px 20px;max-width:640px;font-size:15px}
+ .tg code{background:#f0f2f5;padding:0 4px;border-radius:4px}
 </style></head><body>
 {% if session.admin %}
 <header><b>iqra_insan_bot</b><nav>
  <a href="{{ url_for('users') }}" class="{{ 'on' if active=='users' }}">Пайдаланушылар</a>
  <a href="{{ url_for('normatives_day') }}" class="{{ 'on' if active=='normatives' }}">Нормативтер</a>
+ <a href="{{ url_for('report') }}" class="{{ 'on' if active=='report' }}">Есеп</a>
+ <a href="{{ url_for('settings') }}" class="{{ 'on' if active=='settings' }}">Баптаулар</a>
 </nav><form method="post" action="{{ url_for('logout') }}" class="inline"><button class="btn">Шығу</button></form></header>
 {% endif %}
 <main>
@@ -171,14 +176,52 @@ TEMPLATES = {
 </tr>{% endfor %}
 </table></div>
 {% endif %}
-<h2>Нормативтер тізімі</h2>
+<h2 id="mapping">Нормативтер және біздің кодтар</h2>
+<p class="muted small" style="max-width:760px">Нормативті біздің кодқа байланыстырыңыз. Байланыстырылған адамдар үшін:
+ботқа жіберілген код Нормативтер қосымшасына да жазылады, ал қосымшада белгіленгені біздің есептерде есептеледі (күніне екеуінің үлкені).
+Санауыштар (Истигфар, Салават, Асма) сол санмен ауысады. Белгі-нормативтер үшін «мән» — орындалды деп саналатын мән
+(мысалы, Коран = 5: <code>kk:5</code> және одан көп → ✓, ал қосымшадағы ✓ → kk 5).</p>
+{% if not codes %}<div class="flash err">Біздің кодтар әлі қосылмаған (/add_code).</div>{% endif %}
+<form method="post" action="{{ url_for('save_mapping') }}">
 <div class="card"><table>
-<tr><th>Кілт</th><th>Атауы</th><th>Міндетті</th><th>Кезең</th><th>Минимум</th></tr>
-{% for n in normatives %}<tr><td><code>{{ n.key }}</code></td><td>{{ n.label }}</td><td>{{ 'иә' if n.required else 'жоқ' }}</td>
-<td>{{ 'апталық' if n.weekly else 'күнделікті' }}</td><td>{{ n.min or '—' }}</td></tr>{% endfor %}
+<tr><th>Кілт</th><th>Атауы</th><th>Міндетті</th><th>Кезең</th><th>Біздің код</th><th>Мән (✓ =)</th></tr>
+{% for n in normatives %}{% set m = mapping.get(n.key) %}<tr><td><code>{{ n.key }}</code></td><td>{{ n.label }}</td><td>{{ 'иә' if n.required else 'жоқ' }}</td>
+<td>{{ 'апталық' if n.weekly else 'күнделікті' }}</td>
+<td><select name="code_{{ n.key }}"><option value="">—</option>
+ {% for code, desc in codes %}<option value="{{ code }}" {{ 'selected' if m and m[0]==code }}>{{ code }}{% if desc %} — {{ desc[:30] }}{% endif %}</option>{% endfor %}
+ {% if m and m[0] not in code_names %}<option value="{{ m[0] }}" selected>{{ m[0] }} (өшірілген код)</option>{% endif %}
+</select></td>
+<td>{% if n.min %}<span class="muted small">сан (мин {{ n.min }})</span>{% else %}<input name="value_{{ n.key }}" type="number" min="1" style="width:80px" value="{{ m[1] if m and m[1] else 1 }}">{% endif %}</td>
+</tr>{% endfor %}
 </table></div>
+<p><button class="btn primary">Сақтау</button></p>
+</form>
 <p class="muted small">Дерек көзі: normativy-ruslan.web.app (тек оқу).</p>
 {% endblock %}""",
+"report.html": """{% extends "base.html" %}{% block title %}Есеп{% endblock %}{% block body %}
+<h1>Топқа жіберілетін есеп · {{ day.strftime('%d.%m.%Y') }}</h1>
+<form class="row" method="get">
+ <a class="btn" href="?day={{ (day - one).isoformat() }}">←</a>
+ <input type="date" name="day" value="{{ day.isoformat() }}" onchange="this.form.submit()">
+ <a class="btn" href="?day={{ (day + one).isoformat() }}">→</a>
+ <a class="btn" href="{{ url_for('report') }}">Бүгін</a>
+</form>
+<div class="card tg">{{ text|safe }}</div>
+<p class="muted small">Бұл мәтін күн сайын {{ report_time }}-де топқа жіберіледі ({{ tz }}). Бүгінгі есеп әлі өзгеруі мүмкін.</p>
+{% endblock %}""",
+
+"settings.html": """{% extends "base.html" %}{% block title %}Баптаулар{% endblock %}{% block body %}
+<h1>Баптаулар</h1>
+<div class="card" style="padding:20px;max-width:560px">
+<form method="post">
+ <div class="field"><label>Еске салу уақыттары (үтір арқылы)</label>
+  <input name="notify_times" value="{{ notify_times|join(', ') }}" placeholder="10:00, 18:00"></div>
+ <div class="field"><label>Топқа күнделікті есеп уақыты</label>
+  <input name="report_time" value="{{ report_time }}" placeholder="20:00"></div>
+ <p class="small muted">Уақыт белдеуі: {{ tz }}. Өзгерістер бот 30 секунд ішінде қабылдайды.<br>
+ Есеп тобы: {% if group_id %}<code>{{ group_id }}</code>{% else %}<b>орнатылмаған</b> — топтың ішінде /set_report_group жазыңыз{% endif %}</p>
+ <button class="btn primary">Сақтау</button>
+</form></div>{% endblock %}""",
 }
 app.jinja_loader = DictLoader(TEMPLATES)
 
@@ -284,6 +327,63 @@ def normatives_day():
     return render_template_string(
         '{% extends "normatives.html" %}', active="normatives", day=day, one=timedelta(days=1),
         monday=monday, sunday=sunday, rows=rows, error=error, normatives=nm.NORMATIVES, by_member=by_member,
+        mapping=db.get_norm_map(), codes=db.list_codes(), code_names={c for c, _ in db.list_codes()},
+    )
+
+
+@app.route("/normatives/mapping", methods=["POST"])
+@login_required
+def save_mapping():
+    mapping = {}
+    for n in nm.NORMATIVES:
+        code = request.form.get(f"code_{n['key']}", "").strip()
+        if not code:
+            continue
+        value = None
+        if "min" not in n:
+            raw = request.form.get(f"value_{n['key']}", "1").strip()
+            value = int(raw) if raw.isdigit() and int(raw) > 0 else 1
+        mapping[n["key"]] = (code, value)
+    db.set_norm_map(mapping)
+    flash(f"Сәйкестендіру сақталды ({len(mapping)}).", "msg")
+    return redirect(url_for("normatives_day", day=request.args.get("day")) + "#mapping")
+
+
+@app.route("/report")
+@login_required
+def report():
+    try:
+        day = date.fromisoformat(request.args.get("day", "")) if request.args.get("day") else today()
+    except ValueError:
+        day = today()
+    since = datetime(day.year, day.month, day.day)
+    text = build_report(db, since, since + timedelta(days=1), f"📊 <b>{day:%d.%m.%Y}</b>")
+    return render_template_string(
+        '{% extends "report.html" %}', active="report", day=day, one=timedelta(days=1), text=text,
+        report_time=db.get_setting("report_time", DEFAULT_GROUP_REPORT_TIME), tz=TZ.key,
+    )
+
+
+@app.route("/settings", methods=["GET", "POST"])
+@login_required
+def settings():
+    if request.method == "POST":
+        raw = request.form.get("notify_times", "").replace(",", " ").split()
+        times = [parse_time(t) for t in raw]
+        report_time = parse_time(request.form.get("report_time", ""))
+        bad = [t for t, p in zip(raw, times) if not p]
+        if bad or not report_time:
+            flash("Қате уақыт: " + ", ".join(bad or [request.form.get("report_time", "")]) +
+                  ". СС:ММ форматын қолданыңыз, мысалы 09:30", "error")
+        else:
+            db.set_notify_times(sorted(set(times)))
+            db.set_setting("report_time", report_time)
+            flash("Сақталды. Бот жаңа уақыттарды 30 секунд ішінде қолданады.", "msg")
+            return redirect(url_for("settings"))
+    return render_template_string(
+        '{% extends "settings.html" %}', active="settings", notify_times=db.get_notify_times(),
+        report_time=db.get_setting("report_time", DEFAULT_GROUP_REPORT_TIME),
+        group_id=db.get_setting("report_group_id"), tz=TZ.key,
     )
 
 

@@ -48,3 +48,8 @@ Starts together with `python bot.py` (same process) at `http://ADMIN_HOST:ADMIN_
 
 - **Пайдаланушылар**: registered users. You can edit a user's name and link them to a person in the Нормативы app, or delete them together with their entries. A deleted user is registered again the next time they write to the bot. A name edited here is kept: the bot no longer overwrites it with the Telegram name.
 - **Нормативтер**: for any date, what each person did in [normativy-ruslan.web.app](https://normativy-ruslan.web.app), shown next to the linked bot user. The page also lists the normatives. Weekly normatives (Тахаджуд, Ораза) count for the Mon–Sun week. Data is read-only, from the public Firestore REST API (see `README_normatives_api.md`).
+- **Есеп**: the daily group report for any date, the same text the bot posts to the group.
+- **Баптаулар**: reminder times and group report time. The bot picks up changes within 30 seconds. The Telegram commands `/set_notification_at` and `/set_report_at` still work too.
+- **Нормативтер → mapping**: link each Нормативы normative to one of our codes. For users linked to a person in the app:
+  - a mapped code sent to the bot (`kk:10`) is also written to the app for that day. Counters (Истигфар, Салават, Асма) get the number, checkbox normatives are ticked when the value reaches the mapping's "✓ =" value, and `kk:0` unticks it;
+  - what they mark in the app counts in our reports (`/today`, `/week`, `/month`, group report), and per day the larger of the bot value and the app value wins.

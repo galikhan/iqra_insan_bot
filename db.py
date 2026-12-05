@@ -1,7 +1,7 @@
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 DEFAULT_NOTIFY_TIMES = "10:00,18:00"
 
@@ -30,6 +30,11 @@ CREATE TABLE IF NOT EXISTS entries (
     created_at  TEXT NOT NULL                 -- local ISO datetime
 );
 CREATE INDEX IF NOT EXISTS idx_entries_user_time ON entries(user_id, created_at);
+CREATE TABLE IF NOT EXISTS norm_map (
+    ext_key     TEXT PRIMARY KEY,             -- normative key in the external app (quran, istighfar...)
+    code        TEXT NOT NULL,                -- our code
+    done_value  INTEGER                       -- value when done; NULL = the app's count (or 1 for checkboxes)
+);
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -76,6 +81,10 @@ class DB:
     def all_users(self) -> List[Tuple[int, int, str]]:
         with self.conn() as c:
             return c.execute("SELECT id, chat_id, full_name FROM users").fetchall()
+
+    def user_created_at(self) -> List[Tuple[int, str]]:
+        with self.conn() as c:
+            return c.execute("SELECT id, created_at FROM users").fetchall()
 
     def list_users_full(self) -> List[dict]:
         with self.conn() as c:
@@ -181,32 +190,37 @@ class DB:
                 result.append((code, value, prev))
         return result
 
-    def sums(self, since: datetime, user_id: Optional[int] = None) -> List[Tuple]:
-        """Per-code sums since `since`. If user_id is None, grouped by user too."""
+    def daily_values(
+        self, since: datetime, until: datetime, user_id: Optional[int] = None
+    ) -> List[Tuple[int, str, str, int]]:
+        """(user_id, code, 'YYYY-MM-DD', value) for entries in [since, until)."""
+        sql = """SELECT user_id, code, substr(created_at, 1, 10) AS day, SUM(value) FROM entries
+                 WHERE created_at>=? AND created_at<?"""
+        args = [since.isoformat(), until.isoformat()]
+        if user_id is not None:
+            sql += " AND user_id=?"
+            args.append(user_id)
         with self.conn() as c:
-            if user_id is not None:
-                return c.execute(
-                    """SELECT code, SUM(value) FROM entries
-                       WHERE user_id=? AND created_at>=?
-                       GROUP BY code ORDER BY code""",
-                    (user_id, since.isoformat()),
-                ).fetchall()
-            return c.execute(
-                """SELECT u.full_name, e.code, SUM(e.value) FROM entries e
-                   JOIN users u ON u.id = e.user_id
-                   WHERE e.created_at>=?
-                   GROUP BY e.user_id, e.code ORDER BY u.full_name, e.code""",
-                (since.isoformat(),),
-            ).fetchall()
+            return c.execute(sql + " GROUP BY user_id, code, day", args).fetchall()
 
-    def sums_by_user(self, since: datetime) -> List[Tuple[int, str, int]]:
-        """(user_id, code, total) for every user that has entries since `since`."""
+    def ext_member_users(self) -> Dict[str, int]:
+        """External member name -> our user id, for linked users."""
         with self.conn() as c:
-            return c.execute(
-                """SELECT user_id, code, SUM(value) FROM entries
-                   WHERE created_at>=? GROUP BY user_id, code ORDER BY code""",
-                (since.isoformat(),),
-            ).fetchall()
+            return dict(c.execute("SELECT ext_member, id FROM users WHERE ext_member IS NOT NULL").fetchall())
+
+    # --- normative mapping ---
+    def get_norm_map(self) -> Dict[str, Tuple[str, Optional[int]]]:
+        with self.conn() as c:
+            return {k: (code, v) for k, code, v in c.execute("SELECT ext_key, code, done_value FROM norm_map")}
+
+    def set_norm_map(self, mapping: Dict[str, Tuple[str, Optional[int]]]):
+        """Replace the whole mapping."""
+        with self.conn() as c:
+            c.execute("DELETE FROM norm_map")
+            c.executemany(
+                "INSERT INTO norm_map(ext_key, code, done_value) VALUES (?, ?, ?)",
+                [(k, code, v) for k, (code, v) in mapping.items()],
+            )
 
     # --- settings ---
     def get_notify_times(self) -> List[str]:

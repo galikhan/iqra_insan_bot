@@ -1,3 +1,4 @@
+import asyncio
 import html
 import logging
 import os
@@ -28,6 +29,7 @@ from telegram.ext import (
 )
 
 from db import DB
+from reports import DEFAULT_GROUP_REPORT_TIME, TIME_RE, build_report, merged_sums, push_to_app
 
 load_dotenv()
 
@@ -49,10 +51,8 @@ db = DB(DB_PATH)
 CYR_TO_LAT = str.maketrans("авеёкмнорстухіһү", "abeekmhopctyxihy")
 LETTERS = "a-zA-Zа-яА-ЯёЁәіңғүұқөһӘІҢҒҮҰҚӨҺ"
 ENTRY_RE = re.compile(rf"([{LETTERS}]+)\s*[:\-_=]?\s*(\d+)")
-TIME_RE = re.compile(r"^([01]?\d|2[0-3])[:.]([0-5]\d)$")
 NOTIFY_JOB_PREFIX = "notify_"
 GROUP_REPORT_JOB = "group_report"
-DEFAULT_GROUP_REPORT_TIME = "20:00"
 WEEK_START_WEEKDAY = 2  # Wednesday
 
 
@@ -227,33 +227,14 @@ def period_start(period: str) -> datetime:
 TITLES = {"today": "Бүгін", "week": "Осы апта", "month": "Осы ай"}
 
 
-def fmt_sums(items: List[Tuple[str, int]]) -> str:
-    return " · ".join(f"{esc(code)} {total}" for code, total in items)
-
-
 def build_all_report(period: str) -> str:
-    """Compact report: one line per user, who reported and who didn't."""
     since = period_start(period)
-    users = db.all_users()  # (id, chat_id, full_name)
-    per_user = {}
-    totals = {}
-    for uid, code, total in db.sums_by_user(since):
-        per_user.setdefault(uid, []).append((code, total))
-        totals[code] = totals.get(code, 0) + total
+    header = f"📊 <b>{TITLES[period]}</b> · {since:%d.%m.%Y}" + (f"–{now():%d.%m.%Y}" if period != "today" else "")
+    return build_report(db, since, tomorrow(), header)
 
-    names = {uid: name for uid, _, name in users}
-    done = sorted((uid for uid in per_user if uid in names), key=lambda u: names[u].lower())
-    missing = sorted((uid for uid in names if uid not in per_user), key=lambda u: names[u].lower())
 
-    lines = [f"📊 <b>{TITLES[period]}</b> · {since:%d.%m.%Y}" + (f"–{now():%d.%m.%Y}" if period != "today" else "")]
-    lines.append(f"\n✅ <b>Есеп берді ({len(done)}/{len(names)})</b>")
-    lines += [f"{esc(names[u])}: {fmt_sums(per_user[u])}" for u in done] or ["—"]
-    if missing:
-        lines.append(f"\n❌ <b>Есеп бермеді ({len(missing)})</b>")
-        lines.append(", ".join(esc(names[u]) for u in missing))
-    if totals:
-        lines.append(f"\nΣ {fmt_sums(sorted(totals.items()))}")
-    return "\n".join(lines)
+def tomorrow() -> datetime:
+    return now().replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
 
 
 def make_report_handler(period: str):
@@ -267,10 +248,12 @@ def make_report_handler(period: str):
             if not is_admin(uid):
                 await update.message.reply_text("⛔ Барлығының есебін тек админдер көре алады.")
                 return
-            await update.message.reply_text(build_all_report(period), parse_mode=ParseMode.HTML)
+            text = await asyncio.to_thread(build_all_report, period)  # may call the Нормативы API
+            await update.message.reply_text(text, parse_mode=ParseMode.HTML)
             return
 
-        rows = db.sums(since, user_id=uid)
+        sums = await asyncio.to_thread(merged_sums, db, since, tomorrow(), uid)
+        rows = sorted(sums.get(uid, {}).items())
         if not rows:
             await update.message.reply_text(header + "\n\nЖазбалар жоқ.", parse_mode=ParseMode.HTML)
             return
@@ -300,12 +283,25 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     lines = []
-    for code, value, prev in db.set_daily_values(update.effective_user.id, entries, now()):
+    when = now()
+    saved = db.set_daily_values(update.effective_user.id, entries, when)
+    for code, value, prev in saved:
         was = f" (бұрын: {prev})" if prev is not None and prev != value else ""
         if value == 0:
             lines.append(f"🗑 {code}: бүгінгі жазба өшірілді{was}")
         else:
             lines.append(f"✅ {code}: {value}{was}")
+
+    # Mirror mapped codes to the Нормативы app for linked users.
+    try:
+        written = await asyncio.to_thread(
+            push_to_app, db, update.effective_user.id, when.date().isoformat(), [(c, v) for c, v, _ in saved]
+        )
+        if written:
+            lines.append("📲 Нормативтерге жазылды: " + ", ".join(written))
+    except Exception as e:
+        log.warning("Failed to write to Нормативы app for %s: %s", update.effective_user.id, e)
+        lines.append("⚠️ Нормативтер қосымшасына жазу сәтсіз болды, кейінірек қайта жіберіңіз.")
     await update.message.reply_text("\n".join(lines))
 
 
@@ -427,10 +423,12 @@ def schedule_notifications(app: Application):
     for job in jq.jobs():
         if job.name and job.name.startswith(NOTIFY_JOB_PREFIX):
             job.schedule_removal()
-    for t in db.get_notify_times():
+    times = db.get_notify_times()
+    for t in times:
         h, m = map(int, t.split(":"))
         jq.run_daily(send_notification, time=time(h, m, tzinfo=TZ), name=NOTIFY_JOB_PREFIX + t)
-    log.info("Notifications scheduled at %s (%s)", db.get_notify_times(), TZ)
+    app.bot_data["notify_times"] = times
+    log.info("Notifications scheduled at %s (%s)", times, TZ)
 
 
 @admin_only
@@ -461,7 +459,8 @@ async def send_group_report(context: ContextTypes.DEFAULT_TYPE):
     if not chat_id:
         return
     try:
-        await context.bot.send_message(int(chat_id), build_all_report("today"), parse_mode=ParseMode.HTML)
+        text = await asyncio.to_thread(build_all_report, "today")
+        await context.bot.send_message(int(chat_id), text, parse_mode=ParseMode.HTML)
     except Exception as e:  # bot removed from group, group upgraded to supergroup, etc.
         log.warning("Failed to send group report to %s: %s", chat_id, e)
 
@@ -472,7 +471,17 @@ def schedule_group_report(app: Application):
     t = db.get_setting("report_time", DEFAULT_GROUP_REPORT_TIME)
     h, m = map(int, t.split(":"))
     app.job_queue.run_daily(send_group_report, time=time(h, m, tzinfo=TZ), name=GROUP_REPORT_JOB)
+    app.bot_data["report_time"] = t
     log.info("Group report scheduled at %s (group %s)", t, db.get_setting("report_group_id"))
+
+
+async def sync_schedules(context: ContextTypes.DEFAULT_TYPE):
+    """Pick up times changed in the web admin (it only writes to the DB)."""
+    app = context.application
+    if db.get_notify_times() != app.bot_data.get("notify_times"):
+        schedule_notifications(app)
+    if db.get_setting("report_time", DEFAULT_GROUP_REPORT_TIME) != app.bot_data.get("report_time"):
+        schedule_group_report(app)
 
 
 @admin_only
@@ -568,6 +577,7 @@ async def set_admin_menu(bot, admin_id: int) -> bool:
 async def post_init(app: Application):
     schedule_notifications(app)
     schedule_group_report(app)
+    app.job_queue.run_repeating(sync_schedules, interval=30, first=30, name="sync_schedules")
     # Remove menus left by other backends: these scopes take priority over the default one.
     for scope in (BotCommandScopeAllPrivateChats(), BotCommandScopeAllGroupChats(),
                   BotCommandScopeAllChatAdministrators()):

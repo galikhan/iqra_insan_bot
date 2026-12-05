@@ -141,3 +141,55 @@ def day_report(day: date) -> List[dict]:
         })
     return rows
 
+
+
+# ---------- writing (bot -> app) ----------
+
+def _wrap(v):
+    """Plain Python -> Firestore REST typed value."""
+    if isinstance(v, bool):
+        return {"booleanValue": v}
+    if isinstance(v, int):
+        return {"integerValue": str(v)}
+    if isinstance(v, dict):
+        return {"mapValue": {"fields": {k: _wrap(x) for k, x in v.items()}}}
+    return {"stringValue": str(v)}
+
+
+def _doc_name(day: str, member: str) -> str:
+    """Existing doc for (day, member), else the app's own id format `${day}_${member}`."""
+    body = {"structuredQuery": {
+        "from": [{"collectionId": COLLECTION}],
+        "where": {"compositeFilter": {"op": "AND", "filters": [
+            _str_filter("day", "EQUAL", day), _str_filter("member", "EQUAL", member)]}},
+        "limit": 1,
+    }}
+    r = httpx.post(f"{BASE}:runQuery", json=body, timeout=TIMEOUT)
+    r.raise_for_status()
+    for x in r.json():
+        if "document" in x:
+            return x["document"]["name"].rsplit("/", 1)[1]
+    return f"{day}_{member}"
+
+
+def write_marks(day: str, member: str, items: Dict[str, bool], counts: Dict[str, int]):
+    """Merge-update one member's day, like the app's setDoc(..., {merge: true}):
+    only the given items/counts keys change, everything else is kept."""
+    import time
+    from urllib.parse import quote
+
+    fields = {"day": day, "member": member, "updatedAt": int(time.time() * 1000)}
+    if items:
+        fields["items"] = items
+    if counts:
+        fields["counts"] = {k: max(0, min(10000, v)) for k, v in counts.items()}
+    mask = ["day", "member", "updatedAt"] + [f"items.{k}" for k in items] + [f"counts.{k}" for k in counts]
+
+    doc_id = _doc_name(day, member)
+    r = httpx.patch(
+        f"{BASE}/{COLLECTION}/{quote(doc_id)}",
+        params=[("updateMask.fieldPaths", p) for p in mask],
+        json={"fields": {k: _wrap(v) for k, v in fields.items()}},
+        timeout=TIMEOUT,
+    )
+    r.raise_for_status()
