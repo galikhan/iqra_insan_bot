@@ -2,6 +2,7 @@ import html
 import logging
 import os
 import re
+import threading
 from datetime import datetime, time, timedelta
 from functools import wraps
 from typing import List, Optional, Tuple
@@ -576,6 +577,18 @@ async def post_init(app: Application):
         await set_admin_menu(app.bot, admin_id)
 
 
+def start_admin_panel():
+    """Run the web admin (admin.py) in a background thread of this process."""
+    from werkzeug.serving import make_server
+    from admin import app as admin_app
+
+    host = os.getenv("ADMIN_HOST", "127.0.0.1")
+    port = int(os.getenv("ADMIN_PORT", "8000"))
+    server = make_server(host, port, admin_app, threaded=True)
+    threading.Thread(target=server.serve_forever, name="admin-web", daemon=True).start()
+    log.info("Admin panel on http://%s:%s", host, port)
+
+
 def main():
     if not ADMIN_IDS:
         log.warning("ADMIN_IDS is empty — nobody will have admin rights.")
@@ -606,6 +619,7 @@ def main():
 
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.ChatType.PRIVATE, on_text))
 
+    start_admin_panel()
     log.info("Bot started")
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 

@@ -44,11 +44,7 @@ Week runs Wednesday–Tuesday; month starts on the 1st. Times use `TIMEZONE`.
 
 ## Web admin
 
-```bash
-python admin.py   # http://localhost:8000, login admin / 12345 (ADMIN_LOGIN / ADMIN_PASSWORD in .env)
-```
-
-Run it next to `bot.py`; both use the same `DB_PATH`.
+Starts together with `python bot.py` (same process) at `http://ADMIN_HOST:ADMIN_PORT`, default `127.0.0.1:8000`. Set `ADMIN_HOST=0.0.0.0` to open it from outside. Login `admin` / `12345` (`ADMIN_LOGIN` / `ADMIN_PASSWORD` in `.env`). `python admin.py` still runs it alone.
 
 - **Пайдаланушылар**: registered users. You can edit a user's name and link them to a person in the Нормативы app, or delete them together with their entries. A deleted user is registered again the next time they write to the bot. A name edited here is kept: the bot no longer overwrites it with the Telegram name.
 - **Нормативтер**: for any date, what each person did in [normativy-ruslan.web.app](https://normativy-ruslan.web.app), shown next to the linked bot user. The page also lists the normatives. Weekly normatives (Тахаджуд, Ораза) count for the Mon–Sun week. Data is read-only, from the public Firestore REST API (see `README_normatives_api.md`).
